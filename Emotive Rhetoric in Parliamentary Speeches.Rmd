@@ -1,0 +1,276 @@
+---
+title: "Emotive Rhetoric in Parliamentary Speeches"
+author: "Jiayi Xue"
+date: "2026-04-10"
+output: 
+  word_document:
+    reference_docx: CTA_example.docx
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, include=F}
+getwd()
+```
+
+```{r}
+# Load required libraries
+library(data.table) # to load data
+library(tidyverse) # to load dplyr, ggplot2, and others
+library(dplyr) # to manipulate data
+library(tidytext) # to manipulate text
+library(ggplot2) # to generate plots
+library(fixest) # to run regression models
+```
+
+
+## Data Preparation and Pre-processing
+
+```{r}
+# load raw dataset
+data = fread("C:/Users/86138/Desktop/Edinburgh/Computational Text Analysis/Final Essay/data/uk_data.csv", encoding="UTF-8")
+
+# take a sample of the full dataset
+data_samp <- data %>% sample_n(10000)
+
+# inspect the data
+head(data_samp)
+colnames(data_samp)
+```
+
+```{r}
+# clean the dataset and normalize text
+
+# keep relevant variables
+ data_samp <- data_samp %>% 
+  select(id_speech, id_mp, period, 
+         last_name, first_name, date, 
+         government, female, age, 
+         electoral_cycle, party, text)
+
+tidy_data_samp <- data_samp %>% 
+  mutate(text = tolower(text)) %>%  # convert text to lowercase
+  unnest_tokens(word, text) %>% # tokenization
+  anti_join(stop_words, by = "word") # remove stopwords
+```
+
+
+## Dictionary Application
+
+```{r}
+# load Osnabrugge et al. (2021) emotive rhetoric dictionary
+emotive_dict <- read_csv("C:/Users/86138/Desktop/Edinburgh/Computational Text Analysis/Final Essay/data/emotive_uk.csv")
+```
+
+```{r}
+# count emotive words per speech
+speech_emotive_counts <- tidy_data_samp %>%
+  inner_join(emotive_dict, by = "word") %>%
+  count(id_speech, name = "emotive_words")
+
+# count total words per speech
+speech_totals <- tidy_data_samp %>%
+  count(id_speech, name = "total_words")
+
+# merge counts back to original data and calculate ratio
+analysis_data <- tidy_data_samp %>%
+  left_join(speech_totals, by = "id_speech") %>%
+  left_join(speech_emotive_counts, by = "id_speech") %>%
+  replace_na(list(emotive_words = 0)) %>%   # if no emotive word is matched, replace NA with 0
+  mutate(emotive_ratio = emotive_words / total_words)
+```
+
+
+## Variable Construction for Hypotheses
+
+```{r}
+# create H1 IV: dummy variable for opposition status
+analysis_data <- analysis_data %>%
+  mutate(opposition = ifelse(government == 1, 0, 1),
+         party_role = ifelse(opposition == 1, "Opposition", "Governing"))
+
+# create H2 IV: days to the next election
+analysis_data <- analysis_data %>%
+  mutate(days_to_election = electoral_cycle * 100)
+```
+
+
+## Descriptive Visualization
+
+```{r, dev="png", dpi=300}
+# Plot 1: Emotive Rhetoric by Party Role over Time
+
+plot1 <- ggplot(analysis_data, aes(x = date, y = emotive_ratio, color = party_role)) +
+  geom_point(alpha = 0.1, size = 0.5) +  
+  geom_smooth(method = "loess", se = TRUE, span = 0.3) + 
+  scale_color_manual(values = c("Governing" = "blue", "Opposition" = "red")) +
+  labs(
+    title = "Figure 1. Emotive Rhetoric by Party Role over Time",
+    x = "Date of Speech",
+    y = "Emotive Rhetoric Ratio",
+    color = "Party Role"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(plot1)
+
+# zoom in on the Y-axis to show clearer trends
+plot1_zoomed <- plot1 + 
+  coord_cartesian(ylim = c(0.05, 0.15))
+
+print(plot1_zoomed)
+```
+
+
+```{r, dev="png", dpi=300}
+# Plot 2: Emotive Rhetoric as Election Approaches
+plot2<- ggplot(analysis_data, aes(x = days_to_election, y = emotive_ratio, color = party_role)) +
+  geom_point(alpha = 0.1, size = 0.5) +
+  geom_smooth(method = "lm", se = TRUE) + 
+  scale_x_reverse() + # reverse X-axis so moving right = getting closer to election
+  scale_color_manual(values = c("Governing" = "blue", "Opposition" = "red")) +
+  labs(
+    title = "Figure 2. Emotive Rhetoric as Election Approaches",
+    subtitle = "X-axis is reversed: moving right means closer to election day",
+    x = "Days Remaining to Next Election",
+    y = "Emotive Rhetoric Ratio",
+    color = "Party Role"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+print(plot2)
+
+# zoom in on the Y-axis to show clearer trends
+plot2_zoomed <- plot2 + 
+  coord_cartesian(ylim = c(0.05, 0.15))
+
+print(plot2_zoomed)
+```
+
+
+## Statistical Modeling
+
+```{r}
+# Model 1: Baseline OLS (Main Effects for H1 & H2)
+
+model1 <- feols(
+  emotive_ratio ~ opposition + days_to_election,
+  data = analysis_data,
+  cluster = ~ party) # cluster standard errors at the party level
+
+model1
+```
+
+```{r}
+# Model 2: Control Fixed Effects and Speech Length 
+
+model2 <- feols(
+  emotive_ratio ~ opposition + days_to_election + log(total_words) | 
+    party + period, # control party-specific baseline rhetoric and macro-temporal shocks
+  data = analysis_data,
+  cluster = ~ party)
+
+model2 
+```
+
+```{r}
+# Model 3: Control Gender and Age
+
+model3 <- feols(
+  emotive_ratio ~ opposition + days_to_election + 
+    log(total_words) + female + age | party + period, 
+  data = analysis_data,
+  cluster = ~ party)
+
+model3
+```
+
+```{r}
+# Model 4: Interaction Effect for H3
+
+model4 <- feols(
+  emotive_ratio ~ opposition * days_to_election + 
+    log(total_words) + female + age | party + period, 
+  data = analysis_data,
+  cluster = ~ party)
+
+model4
+```
+
+
+## Robustness Check: Alternative Emotion Measure (NRC Lexicon)
+
+```{r}
+# load packages
+library(textdata) # to use NRC
+library(modelsummary) # to present results in table
+library(pandoc) # to save tables in word document
+```
+
+```{r}
+# load the NRC dictionary
+nrc_lexicon <- get_sentiments("nrc")
+
+# extract core emotive words
+nrc_emotive_dict <- nrc_lexicon %>%
+  filter(!sentiment %in% c("positive", "negative")) %>% # exclude general positive and negative polarities
+  select(word) %>%
+  distinct() # ensure each word is only counted once
+```
+
+```{r}
+# count NRC emotive words per speech
+speech_nrc_counts <- tidy_data_samp %>%
+  inner_join(nrc_emotive_dict, by = "word") %>%
+  count(id_speech, name = "nrc_emotive_words")
+
+# merge NRC counts into the main dataset and calculate the alternative ratio
+analysis_data <- analysis_data %>%
+  left_join(speech_nrc_counts, by = "id_speech") %>%
+  replace_na(list(nrc_emotive_words = 0)) %>%
+  mutate(nrc_emotive_ratio = nrc_emotive_words / total_words)
+```
+
+```{r}
+# Model 5: Robustness Check using NRC Lexicon
+
+model5 <- feols(
+  nrc_emotive_ratio ~ opposition * days_to_election + 
+    log(total_words) + female + age | party + period,
+  data = analysis_data,
+  cluster = ~ party)
+
+model5
+```
+
+
+```{r}
+## exporting academic tables
+
+# compare the main model with the NRC robustness test model
+robustness_models <- list(
+  "Main Model (Osnabrügge Dict)" = model4,
+  "Robustness Check (NRC Dict)"  = model5)
+
+# generate the comparison table
+modelsummary(
+  robustness_models,
+  stars = TRUE,
+  coef_rename = c(
+    "opposition" = "Opposition Party",
+    "days_to_election" = "Days to Election",
+    "opposition:days_to_election" = "Opposition * Days to Election",
+    "log(total_words)" = "Log(Total Words)",
+    "female" = "Female",
+    "age" = "Age"
+  ),
+  gof_omit = "IC|Log.Lik|RMSE",
+  title = "Table 1: Robustness Check Using the NRC Emotion Lexicon",
+  output = "Table1.docx") # save the result in Word document
+
+```
+
